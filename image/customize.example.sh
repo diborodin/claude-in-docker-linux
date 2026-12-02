@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-# Optional example: runs as root inside both image builds.
+# Optional example. Each image runs it as root after its dependencies are installed.
 # Remove sections you do not need before running build.
 work_dir=$(mktemp -d)
 trap 'rm -rf -- "$work_dir"' EXIT

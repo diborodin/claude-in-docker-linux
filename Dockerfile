@@ -101,17 +101,16 @@ ENV HOME="${CLAUDE_HOME}" \
 USER ${CLAUDE_USER}
 WORKDIR ${CLAUDE_HOME}
 
-FROM common AS cli
+FROM common AS shared-tools
 
 USER root
 
-# Keep this sequence identical in both products. System paths survive home mounts.
+# Install declarative tools for both products in system paths that survive home mounts.
 COPY image/mise.toml /etc/mise/config.toml
 COPY image/mise.lock /etc/mise/mise.lock
 COPY image/mise.toml image/mise-user.* /opt/user-tools/
 # The baseline file keeps this optional COPY valid in a clean source checkout.
 COPY image/mise.toml image/mise-user-graphs* /opt/user-tools/.mise/locks/
-COPY image/customize.sh image/customize-user.* /usr/local/lib/claude-image/
 RUN set -eu; \
     rm -f /opt/user-tools/.mise/locks/mise.toml; \
     if [ -f /opt/user-tools/mise-user.toml ]; then \
@@ -124,7 +123,16 @@ RUN set -eu; \
     mise bootstrap packages apply --manager apt \
  && mise install --locked --system \
  && mise reshim --system \
- && /usr/local/lib/claude-image/customize.sh \
+ && rm -rf /var/lib/apt/lists/* /root/.cache/mise
+
+FROM shared-tools AS cli
+
+USER root
+
+COPY image/customize.sh image/customize-user.* /usr/local/lib/claude-image/
+RUN set -eu; \
+    export HOME=/root MISE_YES=1; \
+    /usr/local/lib/claude-image/customize.sh \
  && if [ -f /usr/local/lib/claude-image/customize-user.sh ]; then \
       bash -euo pipefail /usr/local/lib/claude-image/customize-user.sh; \
     fi \
@@ -141,7 +149,7 @@ CMD ["sleep", "infinity"]
 ENV DISABLE_UPDATES=1
 COPY --from=claude-code --chmod=0555 /out/claude /usr/local/bin/claude
 
-FROM common AS desktop-runtime
+FROM shared-tools AS desktop-runtime
 
 USER root
 
@@ -168,26 +176,10 @@ FROM desktop-runtime AS desktop
 
 USER root
 
-# Keep this sequence identical in both products. System paths survive home mounts.
-COPY image/mise.toml /etc/mise/config.toml
-COPY image/mise.lock /etc/mise/mise.lock
-COPY image/mise.toml image/mise-user.* /opt/user-tools/
-# The baseline file keeps this optional COPY valid in a clean source checkout.
-COPY image/mise.toml image/mise-user-graphs* /opt/user-tools/.mise/locks/
 COPY image/customize.sh image/customize-user.* /usr/local/lib/claude-image/
 RUN set -eu; \
-    rm -f /opt/user-tools/.mise/locks/mise.toml; \
-    if [ -f /opt/user-tools/mise-user.toml ]; then \
-      mv /opt/user-tools/mise-user.toml /opt/user-tools/config.toml; \
-    else printf '%s\n' '[tools]' > /opt/user-tools/config.toml; fi; \
-    if [ -f /opt/user-tools/mise-user.lock ]; then mv /opt/user-tools/mise-user.lock /opt/user-tools/mise.lock; fi; \
-    rm /opt/user-tools/mise.toml; \
-    chmod -R a+rX /opt/user-tools /etc/mise; \
     export HOME=/root MISE_YES=1; \
-    mise bootstrap packages apply --manager apt \
- && mise install --locked --system \
- && mise reshim --system \
- && /usr/local/lib/claude-image/customize.sh \
+    /usr/local/lib/claude-image/customize.sh \
  && if [ -f /usr/local/lib/claude-image/customize-user.sh ]; then \
       bash -euo pipefail /usr/local/lib/claude-image/customize-user.sh; \
     fi \

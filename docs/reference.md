@@ -271,8 +271,9 @@ lookup limit plus ten seconds for cleanup. Its helper survives uninstall and
 purge. Image downloads have separate transfer limits.
 To retry with saved versions, use `build` with the same selection flags.
 
-An `update` can reuse system packages, tools, and customization layers.
-Add `--rebuild` to `build` or `update` for fresh base images and no cache.
+Ordinary `build` and `update` runs can reuse the shared tool layer and each
+image's later setup layers. With `--rebuild`, each selected image pulls fresh
+base images and skips the cache, including the shared tool layer.
 A raw Docker build uses the shipped `latest` policies when the artifact layers run. Code updates inside the containers are disabled.
 
 Run `claude-docker stop` before starting Code from the new image.
@@ -427,10 +428,13 @@ claude-docker customize init
 ```
 
 Edit `~/.config/claude-docker/customize.sh`. `XDG_CONFIG_HOME` changes the
-default directory. The script runs as root after tool setup in each image
-build, before the Claude artifacts are installed. The example installs to
-`/usr/local/bin`, outside mounted HOME. Google Cloud CLI uses the official
-`packages.cloud.google.com` apt repository with a scoped signing key.
+default directory. Each image runs the script as root after the shared tool
+installation and before the Claude artifacts. Desktop installs its graphical
+dependencies before running the script. Edits to the script can reuse the shared
+tool layer. Run `apt-get update` in the script before installing additional apt
+packages. The example installs to `/usr/local/bin`, outside mounted HOME.
+Google Cloud CLI uses the official `packages.cloud.google.com` apt repository
+with a scoped signing key.
 Remove example sections you do not need. Init does not change existing scripts.
 Run `claude-docker build`, run `claude-docker stop`, then start Claude.
 Artifact locks apply to the mise profile. Keep secrets out of your script.

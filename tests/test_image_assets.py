@@ -42,17 +42,7 @@ class ImageAssetTests(unittest.TestCase):
     def test_common_and_cli_stage_contract(self):
         # Catch a missing product target, lost identity argument, root final
         # user, or labels that would make resource ownership incorrect.
-        instructions = dockerfile_instructions()
-        stages = {}
-        current = None
-        for operation, value in instructions:
-            if operation == "FROM":
-                image, keyword, name = shlex.split(value)
-                self.assertEqual(keyword.upper(), "AS")
-                current = stages[name.lower()] = {"image": image, "instructions": []}
-            elif current is not None:
-                current["instructions"].append((operation, value))
-
+        stages = self.stages()
         self.assertIn("mise", stages)
         self.assertEqual(stages["mise"]["image"], "jdxcode/mise:2026.11.5")
         self.assertIn("common", stages)
@@ -66,9 +56,8 @@ class ImageAssetTests(unittest.TestCase):
         ]
         self.assertIn(["/usr/local/bin/mise", "/usr/local/bin/mise"], mise_copies)
         self.assertIn("cli", stages)
-        self.assertEqual(stages["cli"]["image"], "common")
-
-        inherited = stages["common"]["instructions"] + stages["cli"]["instructions"]
+        inherited = [instruction for name in ("common", "shared-tools", "cli")
+                     for instruction in stages[name]["instructions"]]
         arguments = {value.split("=", 1)[0] for op, value in inherited if op == "ARG"}
         self.assertTrue(
             {"CLAUDE_USER", "CLAUDE_UID", "CLAUDE_GID", "CLAUDE_HOME", "CLAUDE_HOST_UID"}
@@ -93,7 +82,8 @@ class ImageAssetTests(unittest.TestCase):
         current = None
         for operation, value in dockerfile_instructions():
             if operation == "FROM":
-                image, _, name = shlex.split(value)
+                image, keyword, name = shlex.split(value)
+                self.assertEqual(keyword.upper(), "AS")
                 current = stages[name] = {"image": image, "instructions": []}
             elif current is not None:
                 current["instructions"].append((operation, value))
@@ -177,7 +167,7 @@ class ImageAssetTests(unittest.TestCase):
         self.assertIn('version="$(read_version "$numeric")"', fetch)
         self.assertIn("--proto '=https' --proto-redir '=https'", fetch)
         self.assertNotRegex(fetch, r"install\.sh|npm")
-        for name in ("common", "desktop-runtime", "cli", "desktop"):
+        for name in ("common", "shared-tools", "desktop-runtime", "cli", "desktop"):
             instructions = stages[name]["instructions"]
             source = " ".join(value for _, value in instructions)
             self.assertNotRegex(source, r"claude-code\.version|claude\.ai/install\.sh")
@@ -206,21 +196,15 @@ class ImageAssetTests(unittest.TestCase):
     def test_cli_has_no_gui_layer(self):
         # A GUI install in an ancestor would make every CLI pull include it.
         stages = self.stages()
-        self.assertEqual(stages["cli"]["image"], "common")
-        for name in ("common", "cli"):
+        for name in ("common", "shared-tools", "cli"):
             content = " ".join(value for _, value in stages[name]["instructions"])
             self.assertNotRegex(content, r"claude-desktop|openbox|fonts-|libx11|libgtk|libnss3")
-        self.assertTrue(any(op == "RUN" and "mise install" in value
-                            for op, value in stages["cli"]["instructions"]),
-                        "CLI shared tools are missing")
 
     def test_desktop_is_a_gui_superset(self):
-        # Desktop must inherit common, install GUI before tools, and retain ownership.
+        # Desktop needs its GUI stack and must retain image ownership.
         stages = self.stages()
         self.assertIn("desktop-runtime", stages)
         self.assertIn("desktop", stages)
-        self.assertEqual(stages["desktop-runtime"]["image"], "common")
-        self.assertEqual(stages["desktop"]["image"], "desktop-runtime")
         runtime = " ".join(value for _, value in stages["desktop-runtime"]["instructions"])
         for required in ("openbox", "fonts-", "libx11", "libgtk", "xdg-desktop-portal"):
             self.assertIn(required, runtime)
@@ -236,10 +220,41 @@ class ImageAssetTests(unittest.TestCase):
             users = [value for op, value in stages[name]["instructions"] if op == "USER"]
             self.assertEqual(users[0], "root")
             self.assertEqual(users[-1], "${CLAUDE_USER}")
-        # Symmetric tool instructions must not drift between products.
-        tool_ops = lambda name: [(op, value) for op, value in stages[name]["instructions"]
-                                if op in ("COPY", "RUN") and 'dpkg -i' not in value]
-        self.assertEqual(tool_ops("cli"), tool_ops("desktop"))
+
+    def test_declarative_tools_are_installed_once_in_shared_ancestor(self):
+        stages = self.stages()
+        self.assertEqual(stages["cli"]["image"], "shared-tools")
+        self.assertEqual(stages["desktop-runtime"]["image"], "shared-tools")
+        self.assertEqual(stages["desktop"]["image"], "desktop-runtime")
+        self.assertEqual(stages["shared-tools"]["image"], "common")
+        for command in ("mise bootstrap packages apply", "mise install", "mise reshim"):
+            locations = [name for name, stage in stages.items()
+                         for op, value in stage["instructions"] if op == "RUN"
+                         for _ in range(value.count(command))]
+            self.assertEqual(locations, ["shared-tools"], command)
+
+    def test_customization_inputs_and_hooks_are_local_to_each_product(self):
+        stages = self.stages()
+        base_hook = "/usr/local/lib/claude-image/customize.sh"
+        user_hook = "bash -euo pipefail /usr/local/lib/claude-image/customize-user.sh"
+        for name, stage in stages.items():
+            with self.subTest(stage=name):
+                instructions = stage["instructions"]
+                if name not in ("cli", "desktop"):
+                    self.assertFalse(any("customize" in value for _, value in instructions))
+                    continue
+                copy = ("COPY", "image/customize.sh image/customize-user.* /usr/local/lib/claude-image/")
+                self.assertIn(copy, instructions)
+                runs = [(index, value) for index, (op, value) in enumerate(instructions)
+                        if op == "RUN" and base_hook in value]
+                self.assertEqual(len(runs), 1)
+                index, run = runs[0]
+                self.assertGreater(index, instructions.index(copy))
+                self.assertNotIn("mise install", run)
+                self.assertIn("export HOME=/root MISE_YES=1", run)
+                self.assertIn(user_hook, run)
+                self.assertLess(run.index(base_hook), run.index(user_hook))
+                self.assertIn("rm -f /usr/local/lib/claude-image/customize-user.sh", run)
 
     def test_desktop_package_installation_is_late_and_has_no_network(self):
         stages = self.stages()
@@ -255,7 +270,7 @@ class ImageAssetTests(unittest.TestCase):
         self.assertFalse(any(re.search(r'\sclaude-desktop(?:\s|$)|downloads\.claude\.ai|dpkg -i', value)
                              for op, value in runtime if op == 'RUN'))
         customization = next(i for i, (op, value) in enumerate(desktop)
-                             if op == 'RUN' and 'mise install' in value)
+                             if op == 'RUN' and '/usr/local/lib/claude-image/customize.sh' in value)
         install = next(i for i, (op, value) in enumerate(desktop)
                        if op == 'RUN' and 'dpkg -i' in value)
         self.assertLess(customization, install)
@@ -265,7 +280,7 @@ class ImageAssetTests(unittest.TestCase):
                              stages['cli']['instructions']))
 
     def test_baseline_neutral_user_input_is_valid_toml(self):
-        run = next(value for op, value in self.stages()['cli']['instructions']
+        run = next(value for op, value in self.stages()['shared-tools']['instructions']
                    if op == 'RUN' and '/opt/user-tools' in value)
         setup = run.split('if [ -f /opt/user-tools/mise-user.lock ]', 1)[0]
         with tempfile.TemporaryDirectory() as temporary:
@@ -295,29 +310,23 @@ class ImageAssetTests(unittest.TestCase):
         self.assertEqual(commands, ["set -euo pipefail"])
 
     def test_system_mise_config_is_not_hidden_by_home_mount(self):
-        # Using global/home config or installs would hide kubectl under a home bind mount.
-        for name in ("cli", "desktop"):
-            stage = self.stages().get(name)
-            self.assertIsNotNone(stage, f"{name} product is missing")
-            copies = [shlex.split(value) for op, value in stage["instructions"] if op == "COPY"]
-            self.assertIn(["image/mise.toml", "/etc/mise/config.toml"], copies)
-            self.assertIn(["image/mise.lock", "/etc/mise/mise.lock"], copies)
-            self.assertIn(['image/customize.sh', 'image/customize-user.*', '/usr/local/lib/claude-image/'], copies)
-            runs = " ".join(value for op, value in stage["instructions"] if op == "RUN")
-            self.assertIn(['image/mise.toml', 'image/mise-user.*', '/opt/user-tools/'], copies)
-            self.assertIn('MISE_CONFIG_DIR=/opt/user-tools', (ROOT / 'Dockerfile').read_text())
-            self.assertIn('MISE_LOCKED=1', (ROOT / 'Dockerfile').read_text())
-            self.assertIn('chmod -R a+rX /opt/user-tools /etc/mise', runs)
-            self.assertIn("mise bootstrap packages apply", runs)
-            self.assertRegex(runs, r"mise install (?=[^&]*--locked)(?=[^&]*--system)")
-            self.assertIn("mise reshim --system", runs)
-            self.assertLess(runs.index("mise reshim --system"), runs.index("/usr/local/lib/claude-image/customize.sh"))
-            user_hook = 'bash -euo pipefail /usr/local/lib/claude-image/customize-user.sh'
-            self.assertLess(runs.index('/usr/local/lib/claude-image/customize.sh'), runs.index(user_hook))
-            user = next(value for op, value in stage['instructions'] if op == 'USER')
-            self.assertEqual(user, 'root')
-            self.assertNotIn("--global", runs)
-        env = " ".join(value for op, value in self.stages()["common"]["instructions"] if op == "ENV")
+        # Home-local tools would be hidden by a home bind mount.
+        stages = self.stages()
+        instructions = stages["shared-tools"]["instructions"]
+        copies = [shlex.split(value) for op, value in instructions if op == "COPY"]
+        self.assertIn(["image/mise.toml", "/etc/mise/config.toml"], copies)
+        self.assertIn(["image/mise.lock", "/etc/mise/mise.lock"], copies)
+        self.assertIn(["image/mise.toml", "image/mise-user.*", "/opt/user-tools/"], copies)
+        self.assertIn(["image/mise.toml", "image/mise-user-graphs*", "/opt/user-tools/.mise/locks/"], copies)
+        runs = " ".join(value for op, value in instructions if op == "RUN")
+        self.assertIn("chmod -R a+rX /opt/user-tools /etc/mise", runs)
+        self.assertRegex(runs, r"mise install (?=[^&]*--locked)(?=[^&]*--system)")
+        self.assertIn("mise reshim --system", runs)
+        self.assertNotIn("--global", runs)
+        self.assertEqual(next(value for op, value in instructions if op == "USER"), "root")
+        env = " ".join(value for op, value in stages["common"]["instructions"] if op == "ENV")
+        self.assertIn("MISE_CONFIG_DIR=/opt/user-tools", env)
+        self.assertIn("MISE_LOCKED=1", env)
         self.assertIn("/usr/local/share/mise/shims", env)
 
     def test_dockerignore_is_allowlist(self):

@@ -66,11 +66,11 @@ validation. Build, check, help, and teardown do not run hooks.
 ## Images and Compose
 
 Both products use Ubuntu 26.04. The `common` stage provides the mirrored account,
-Docker client tools, and the image tool manager. The `cli` stage adds
-configured development tools. The `desktop-runtime` stage adds the graphical
-dependencies. The `desktop` target adds development tools, runs customization,
-then installs the exact Desktop package. The CLI image does not use either
-Desktop stage.
+Docker client tools, and mise. Both products inherit baseline and user apt
+and mise tools from the `shared-tools` stage. The `cli` target runs customization
+directly on that stage. The `desktop-runtime` stage adds graphical dependencies,
+then the `desktop` target runs customization and installs the exact Desktop
+package.
 
 The independent `claude-code` stage downloads the selected native Linux
 binary and verifies its platform SHA-256 against the exact release manifest.
@@ -165,14 +165,15 @@ Build never resolves or refreshes locks. It validates and snapshots exact inputs
 in a private temporary context shared by both products for `build` or `update`.
 The Dockerfile and filtered image inputs are the only admitted files; no whole
 HOME, configuration directory, or workspace is sent to Docker. Both products
-install baseline and user tools in system paths outside mounted HOME.
+inherit baseline and user tools installed in system paths outside mounted HOME.
 
 `customize init` copies the shipped `image/customize.example.sh` into the
 invoking user's `~/.config/claude-docker/customize.sh` (respecting
 `XDG_CONFIG_HOME`). A build includes only the exact bytes of the selected
 script as `image/customize-user.sh`. Both targets run it as root with Bash
-strict mode after package setup, mise install, shim creation, and the baseline
-hook. A failing script fails the build. An absent script skips this step.
+strict mode after tool setup and the baseline hook. Desktop also completes
+graphical setup before running either hook. Hook changes can reuse the tool
+layer. A failing script fails the build. An absent script skips this step.
 The example extracts `checkbashisms` into `/usr/local/bin` for use with a
 mounted HOME and installs Google Cloud CLI from `packages.cloud.google.com`.
 Its dedicated apt keyring is scoped to that repository with `signed-by`.

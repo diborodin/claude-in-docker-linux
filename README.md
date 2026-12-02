@@ -9,8 +9,12 @@ Inner Docker is optional and disabled by default.
 
 ```mermaid
 flowchart LR
-  H["Linux host<br/>Launcher and host files"] --> C["CLI container"]
-  H --> D["Desktop container"]
+  T["Shared image stage<br/>Base and user apt / mise tools"] --> I["CLI image"]
+  T --> J["Desktop image"]
+  I --> C["CLI container"]
+  J --> D["Desktop container"]
+  H["Linux host<br/>Launcher and host files"] --> C
+  H --> D
   C -.->|"optional: TLS"| S["Inner Docker<br/>Sysbox"]
   D -.->|"optional: TLS"| S
 ```
@@ -21,7 +25,7 @@ flowchart LR
 ```mermaid
 flowchart TB
   B["common: Ubuntu 26.04<br/>Bootstrap, Docker CLI, mise, host identity"]
-  B --> T["Base and user apt / mise tools"]
+  B --> T["shared-tools: Base and user apt / mise tools"]
   T --> H["Base and user customize.sh"]
   H --> I["CLI image<br/>Copy Claude Code last"]
   C["Separate Code download stage"] -.-> I
@@ -37,9 +41,9 @@ flowchart TB
 ```mermaid
 flowchart TB
   B["common: Ubuntu 26.04<br/>Bootstrap, Docker CLI, mise, host identity"]
-  B --> G["Desktop libraries and Openbox"]
-  G --> T["Base and user apt / mise tools"]
-  T --> H["Base and user customize.sh"]
+  B --> T["shared-tools: Base and user apt / mise tools"]
+  T --> G["desktop-runtime: Desktop libraries and Openbox"]
+  G --> H["Base and user customize.sh"]
   H --> A["Install Claude Desktop"]
   K["Separate Desktop package stage"] -.-> A
   A --> I["Desktop image<br/>Copy Claude Code last"]
@@ -51,9 +55,10 @@ flowchart TB
 
 </details>
 
-Boxes group build steps. Claude artifacts are added after tool setup, so
-version-only updates can reuse earlier layers. Host mounts persist separately
-from the writable container layer.
+CLI and Desktop share the same tool installation layer. Each image runs its
+own customization before adding the Claude artifacts. Version-only updates can
+reuse earlier layers. Host mounts persist separately from the writable container
+layer.
 
 ## Security model
 
